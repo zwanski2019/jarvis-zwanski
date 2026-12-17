@@ -16,6 +16,7 @@
  */
 
 import { WebSocketServer } from 'ws'
+import { timingSafeEqual } from 'node:crypto'
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import { displayServer } from './panels.mjs'
 import { uiServer } from './ui.mjs'
@@ -218,6 +219,18 @@ const READ_ONLY_MCP = new Set([
   // runs; acting on the world does not.
   'higgsfield', 'heygen', 'elevenlabs',
 ])
+
+// Telegram runs as a remote client on the local machine. It receives only an
+// explicit allowlist of read-only MCP servers; local files, browser sessions,
+// camera, and UI-control servers are never exposed to that connection.
+const TELEGRAM_MCP_ALLOWLIST = new Set(
+  (process.env.JARVIS_TELEGRAM_MCP_ALLOWLIST ??
+    'exa,exa-code,serper,serpapi,mcp-registry')
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean),
+)
+
 
 /**
  * Anchored on the tool name, so it reads the verb rather than the noun.
@@ -988,9 +1001,23 @@ const wss = new WebSocketServer({
       console.warn(`[jarvis] rejected websocket on path ${path}`)
       return done(false, 403, 'Forbidden')
     }
-    if (!originAllowed(origin)) {
+    const client = new URL(req.url ?? '/', `ws://localhost:${PORT}`).searchParams.get('client')
+    if (!origin) {
+      const expected = process.env.JARVIS_TELEGRAM_BRIDGE_TOKEN
+      const authorization = req.headers.authorization
+      const wanted = expected ? Buffer.from(`Bearer ${expected}`) : Buffer.alloc(0)
+      const actual = typeof authorization === 'string' ? Buffer.from(authorization) : Buffer.alloc(0)
+      const tokenValid =
+        Boolean(expected) &&
+        actual.length === wanted.length &&
+        timingSafeEqual(actual, wanted)
+      if (client !== 'telegram' || !tokenValid) {
+        console.warn('[jarvis] rejected originless websocket without Telegram bridge authentication')
+        return done(false, 401, 'Unauthorized')
+      }
+    } else if (!originAllowed(origin)) {
       console.warn(
-        `[jarvis] rejected websocket from origin ${origin ?? '(none)'}` +
+        `[jarvis] rejected websocket from origin ${origin}` +
           ' — set JARVIS_ALLOWED_ORIGINS to permit it',
       )
       return done(false, 403, 'Forbidden')
@@ -1039,13 +1066,22 @@ const RESULT_FAILURES = {
   default: 'The turn ended without an answer.',
 }
 
-wss.on('connection', (socket) => {
-  console.log('[jarvis] client connected')
+wss.on('connection', (socket, request) => {
+  const client = new URL(request.url ?? '/', `ws://localhost:${PORT}`).searchParams.get('client')
+  const isTelegramClient = client === 'telegram'
+  const connectionServers = isTelegramClient
+    ? Object.fromEntries(
+        Object.entries(MCP_SERVERS).filter(
+          ([name]) => TELEGRAM_MCP_ALLOWLIST.has(name) && READ_ONLY_MCP.has(name),
+        ),
+      )
+    : MCP_SERVERS
+  console.log(`[jarvis] ${isTelegramClient ? 'Telegram' : 'browser'} client connected`)
 
   // Answer the HUD straight away rather than making it wait for the agent's
   // first turn. Refined later by the real init message.
   socket.send(
-    JSON.stringify({ type: 'ready', servers: Object.keys(MCP_SERVERS) }),
+    JSON.stringify({ type: 'ready', servers: Object.keys(connectionServers) }),
   )
 
   /** Resolves the pending user message into the SDK's input generator. */
@@ -1179,8 +1215,17 @@ wss.on('connection', (socket) => {
     // interface is the interface talking about itself, not work being done for
     // the user, and the badge would be describing the very thing they can see.
     if (name.startsWith('mcp__jarvis_ui__')) return
-    if (decideTool(name)) return sendTurn({ type: 'tool', name })
+    if (canUseClientTool(name)) return sendTurn({ type: 'tool', name })
     if (id) heldTools.set(id, name)
+  }
+
+  const canUseClientTool = (name) => {
+    if (isTelegramClient) {
+      if (!name.startsWith('mcp__')) return false
+      const server = mcpServerOf(name)
+      if (!server || !Object.hasOwn(connectionServers, server)) return false
+    }
+    return decideTool(name)
   }
 
   const settleTool = (id, failed) => {
@@ -1197,24 +1242,18 @@ wss.on('connection', (socket) => {
       // server. The HUD's handler closes over this socket, so a `display` call
       // lands on screen directly — which is also why this object is built per
       // connection rather than once.
-      mcpServers: {
-        ...MCP_SERVERS,
-        jarvis: displayServer(
-          (panel) => send({ type: 'panel', panel }),
-          (blade) => send({ type: 'blade', blade }),
-        ),
-        // The interface controls, on the same socket. A separate key because
-        // MCP tool names are `mcp__<key>__<tool>` and one key can only carry
-        // one server; the underscore in it is why decideTool and announceTool
-        // both name `jarvis_ui` explicitly.
-        jarvis_ui: uiServer((op, args) => send({ type: 'ui', op, args })),
-        // The user's own Chrome, over the extension's native-host socket. It
-        // holds no per-connection state, but it is built here with the rest so
-        // the write gate is read once, at the same point as everything else.
-        jarvis_chrome: chromeServer({ allowWrites: ALLOW_WRITES }),
-        // The camera, which unlike everything else here has to ask and wait.
-        jarvis_eyes: visionServer(ask),
-      },
+      mcpServers: isTelegramClient
+        ? connectionServers
+        : {
+            ...connectionServers,
+            jarvis: displayServer(
+              (panel) => send({ type: 'panel', panel }),
+              (blade) => send({ type: 'blade', blade }),
+            ),
+            jarvis_ui: uiServer((op, args) => send({ type: 'ui', op, args })),
+            jarvis_chrome: chromeServer({ allowWrites: ALLOW_WRITES }),
+            jarvis_eyes: visionServer(ask),
+          },
       // A plain system prompt, not the claude_code preset. The preset is
       // tuned for a coding agent — verbose, file-oriented, and a large chunk
       // of input tokens on every turn. Replacing it makes the persona stick,
@@ -1262,7 +1301,7 @@ wss.on('connection', (socket) => {
       // something with a consequence, like a `touch`. So a deny here is
       // reliable; an absence of a call here is not proof nothing ran.
       canUseTool: async (toolName) => {
-        const ok = decideTool(toolName)
+        const ok = canUseClientTool(toolName)
         console.log(`[jarvis] tool ${toolName} -> ${ok ? 'allow' : 'deny'}`)
         return ok
           ? { behavior: 'allow' }
