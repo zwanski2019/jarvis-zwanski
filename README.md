@@ -247,34 +247,56 @@ Everything is optional in bridge mode. Frontend settings live in `.env.local`
 
 ### Optional Telegram control
 
-The Telegram bridge lets one configured Telegram account send text or voice
-messages to the local JARVIS bridge. It is an optional, separately started
-process; it does not expose the local WebSocket port to the public internet.
+The Telegram bridge lets one configured private Telegram account send text or
+voice messages to local JARVIS. It is a separately started process and uses a
+bearer token for its local WebSocket connection; do not enable unauthenticated
+originless clients.
 
 1. Create a bot with Telegram's official [@BotFather](https://t.me/BotFather)
    and keep its token private.
-2. Start JARVIS locally with `npm run bridge` (default bridge port: `8787`).
-3. Start the Telegram process in another terminal:
+2. Generate a local bridge token and start JARVIS with it:
 
    ```bash
-   TELEGRAM_BOT_TOKEN='your-bot-token' node scripts/telegram-bridge.mjs
+   export JARVIS_TELEGRAM_BRIDGE_TOKEN="$(openssl rand -hex 32)"
+   npm run bridge
    ```
 
-4. Send the bot a private message. If no allowed chat ID is configured, it
-   replies with the chat ID to use. Stop the process, then restart it with:
+   Keep that value available in a password manager or other private store.
+3. In another terminal, use the same bridge token and your bot token:
 
    ```bash
-   TELEGRAM_BOT_TOKEN='your-bot-token' TELEGRAM_ALLOWED_CHAT_ID='your-chat-id' node scripts/telegram-bridge.mjs
+   JARVIS_TELEGRAM_BRIDGE_TOKEN='<same-bridge-token>' TELEGRAM_BOT_TOKEN='your-bot-token' node scripts/telegram-bridge.mjs
    ```
 
-The bridge accepts commands only from that ID in a private one-to-one chat.
-Group chats are rejected. Updates are processed sequentially to prevent
-overlapping turns. The optional `JARVIS_BRIDGE_PORT` setting must match the
-port used by the local JARVIS bridge (default `8787`).
+4. Send the bot one private message. If no allowed chat ID is configured, it
+   returns the chat ID once. Stop the process, then restart it with:
 
-Do not publish bot tokens, chat IDs, transcripts, or logs containing private
-messages. Revoke and replace the bot token through BotFather if it is exposed.
-Voice transcription requires the local `/stt` endpoint to be configured.
+   ```bash
+   JARVIS_TELEGRAM_BRIDGE_TOKEN='<same-bridge-token>' TELEGRAM_BOT_TOKEN='your-bot-token' TELEGRAM_ALLOWED_CHAT_ID='your-chat-id' node scripts/telegram-bridge.mjs
+   ```
+
+The Telegram session is restricted to the read-only MCP servers named in
+`JARVIS_TELEGRAM_MCP_ALLOWLIST`. The default is
+`exa,exa-code,serper,serpapi,mcp-registry`; the server additionally checks
+each name against its `READ_ONLY_MCP` set. Local filesystem tools, Chrome,
+camera, and UI-control servers are not exposed to Telegram. The bridge sends
+no fake browser Origin header; the local server accepts it only with the
+matching `JARVIS_TELEGRAM_BRIDGE_TOKEN`.
+
+Only the configured account in a private one-to-one chat can issue commands.
+Unauthorized and group messages are ignored silently so they cannot block the
+authorized command queue. A durable outbox stores a pending response and its
+delivery progress under `~/.jarvis/telegram-bridge-state.json`; failed sends
+resume without executing the JARVIS turn again. If the process stops while a
+turn is running, the next run reports an unknown outcome instead of replaying
+a possibly effectful request. The state directory is created with mode 0700
+and the state file with mode 0600. It may temporarily contain response text
+while delivery is pending.
+
+The optional `JARVIS_BRIDGE_PORT` must match the local bridge port (default
+`8787`). Voice transcription requires the local `/stt` endpoint to be
+configured. Do not publish bot tokens, bridge tokens, chat IDs, transcripts,
+or logs containing private messages. Revoke and replace exposed tokens.
 
 ---
 ### Adding an ElevenLabs key
