@@ -1258,7 +1258,14 @@ wss.on('connection', (socket, request) => {
       // tuned for a coding agent — verbose, file-oriented, and a large chunk
       // of input tokens on every turn. Replacing it makes the persona stick,
       // keeps answers short enough to speak, and cuts cost per turn.
-      systemPrompt: SYSTEM_PROMPT,
+      systemPrompt: isTelegramClient
+        ? `${SYSTEM_PROMPT}
+
+TELEGRAM MODE. This connection has only the explicitly allowlisted read-only MCP
+servers. Local files, shell commands, browser control, camera, UI control, and
+effectful tools are unavailable. Never claim to have performed those actions.
+If the user requests them, explain that they must use the local JARVIS client.`
+        : SYSTEM_PROMPT,
       // Run from the home directory so project-scoped MCP servers don't shadow
       // the global ones, and so file tools have a sane root.
       cwd: homedir(),
