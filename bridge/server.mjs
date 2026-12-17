@@ -1051,7 +1051,7 @@ void chromeAvailable().then((ok) => {
 console.log(
   '[jarvis] accepting local dev origins' +
     (EXTRA_ORIGINS.size ? ` plus ${[...EXTRA_ORIGINS].join(', ')}` : '') +
-    (ALLOW_NO_ORIGIN ? ' and clients that send no origin' : ''),
+    ' and token-authenticated Telegram clients',
 )
 
 /**
