@@ -10,7 +10,7 @@
  * Env:
  *   TELEGRAM_BOT_TOKEN        (required) from @BotFather
  *   TELEGRAM_ALLOWED_CHAT_ID  (required) only this chat may command JARVIS
- *   JARVIS_BRIDGE_PORT        (default 8795)
+ *   JARVIS_BRIDGE_PORT        (default 8787)
  */
 import WebSocket from 'ws'
 import { splitTelegramMessage } from './lib/telegram-messages.mjs'
@@ -80,7 +80,11 @@ async function transcribe(fileId) {
 
 async function handle(msg) {
   const chat = String(msg.chat?.id ?? '')
-  if (!ALLOWED) { await send(chat, `Your chat id is ${chat}. Set TELEGRAM_ALLOWED_CHAT_ID to it and restart.`); return }
+  if (!ALLOWED) {
+    if (msg.chat?.type !== 'private' || String(msg.from?.id ?? '') !== chat) return
+    await send(chat, `Your chat id is ${chat}. Set TELEGRAM_ALLOWED_CHAT_ID to it and restart.`)
+    return
+  }
   // A chat ID alone is not sufficient in groups: every group member could
   // otherwise issue commands to the local machine. Bind this bridge to the
   // configured account in a private one-to-one chat only.
