@@ -17,6 +17,9 @@ jobs:
         with:
           node-version: 22
       - name: Check JavaScript syntax
-        run: node --check scripts/telegram-bridge.mjs
+        run: |
+          node --check scripts/telegram-bridge.mjs
+          node --check bridge/server.mjs
+          node --check scripts/lib/telegram-messages.mjs
       - name: Test Telegram message splitting
         run: node --test scripts/lib/telegram-messages.test.mjs
